@@ -1,5 +1,6 @@
 import JSZip from "jszip";
-import {get as keyval_get, set as keyval_set, del as keyval_del, createStore, UseStore} from 'idb-keyval';
+import {get as keyval_get, set as keyval_set, del as keyval_del, setMany, delMany, getMany, promisifyRequest, createStore, UseStore} from 'idb-keyval';
+import {getRuntimeBudget} from './RuntimeBudget';
 import {SC2DataInfo} from "./SC2DataInfoCache";
 import {checkDependenceInfo, checkModBootJsonAddonPlugin, ModBootJson, ModImgGetterDefault, ModInfo} from "./ModLoader";
 import {getLogFromModLoadControllerCallback, LogWrapper, ModLoadControllerCallback} from "./ModLoadController";
@@ -16,22 +17,6 @@ const isStringArray = (value: unknown): value is string[] => Array.isArray(value
 const isPlainObject = (value: unknown): value is Record<string, unknown> =>
     typeof value === 'object' && value !== null && !Array.isArray(value);
 const hasOwn = (value: object, key: PropertyKey) => Object.prototype.hasOwnProperty.call(value, key);
-
-interface RuntimeCapacity {
-    modPrefetch: number;
-    fileReads: number;
-}
-
-function runtimeCapacity(): RuntimeCapacity {
-    const runtimeNavigator = typeof navigator === 'undefined'
-        ? undefined
-        : navigator as Navigator & {deviceMemory?: number};
-    const cores = runtimeNavigator?.hardwareConcurrency || 2;
-    const memory = Number(runtimeNavigator?.deviceMemory || 0);
-    if (cores <= 4 || (memory > 0 && memory <= 4)) return {modPrefetch: 1, fileReads: 2};
-    if (cores >= 12 && (memory === 0 || memory >= 8)) return {modPrefetch: 2, fileReads: 6};
-    return {modPrefetch: 2, fileReads: 3};
-}
 
 async function mapLimited<T, R>(items: readonly T[], concurrency: number, task: (item: T) => Promise<R>): Promise<R[]> {
     const results = new Array<R>(items.length);
@@ -95,6 +80,13 @@ type IndexDBModPartsRecord = [
     byteLength: number,
     partKey: string,
 ];
+
+interface StoredModMetadata {
+    revision: string;
+    byteLength: number;
+    parts?: IndexDBModPartsRecord;
+    bootJson?: ModBootJson;
+}
 
 type IndexDBBundledModItem = {
     builtin?: boolean,
@@ -445,7 +437,7 @@ export class ModZipReader {
         kind: string,
     ) {
         const filePaths = paths ?? [];
-        const contents = await mapLimited(filePaths, runtimeCapacity().fileReads, path => this.readTextFile(path, kind));
+        const contents = await mapLimited(filePaths, getRuntimeBudget().fileReads, path => this.readTextFile(path, kind));
         for (let index = 0; index < filePaths.length; index++) {
             const data = contents[index];
             if (data !== undefined) target.push([filePaths[index], data]);
@@ -878,23 +870,38 @@ export class IndexDBLoader extends LoaderBase {
         }
 
 
-        // modDataBase64ZipStringList: base64[] | Uint8Array[]
-        const capacity = runtimeCapacity().modPrefetch;
-        const pending = new Map<number, Promise<ModZipData | undefined>>();
-        const schedule = (index: number) => {
-            if (index < list.length) pending.set(index, IndexDBLoader.getModData(list[index], this.customStore));
+        const budget = getRuntimeBudget();
+        const pending = new Map<number, {bytes: number; data: Promise<ModZipData | undefined>}>();
+        const sizes = await mapLimited(list, 4, async name =>
+            (await IndexDBLoader.readStoredMetadata(name, this.customStore))?.byteLength);
+        let next = 0;
+        let reservedBytes = 0;
+        const schedule = () => {
+            while (next < list.length && pending.size < budget.modPrefetch) {
+                // Unknown and oversized archives load alone; never guess their memory cost.
+                const bytes = sizes[next] ?? budget.prefetchBytes;
+                if (pending.size && reservedBytes + bytes > budget.prefetchBytes) break;
+                const name = list[next];
+                const data = IndexDBLoader.getModData(name, this.customStore).catch(error => {
+                    this.logger.error(`Cannot read stored mod [${name}]: ${String(error)}`);
+                    return undefined;
+                });
+                pending.set(next++, {bytes, data});
+                reservedBytes += bytes;
+            }
         };
-        for (let index = 0; index < capacity; index++) schedule(index);
+        schedule();
         for (let index = 0; index < list.length; index++) {
-            const zipPath = list[index];
-            const modZipData = await pending.get(index);
-            pending.delete(index);
+            const item = pending.get(index)!;
+            const modZipData = await item.data;
             if (!modZipData) {
-                console.error('ModLoader ====== IndexDBLoader load() cannot get zipPath:', zipPath);
+                this.logger.error(`Cannot load stored mod [${list[index]}]: archive missing or incomplete`);
             } else {
                 await this.initZipReader(modZipData, isString(modZipData) ? {base64: true} : undefined);
             }
-            schedule(index + capacity);
+            pending.delete(index);
+            reservedBytes -= item.bytes;
+            schedule();
             await yieldToMainThread();
         }
 
@@ -989,7 +996,7 @@ export class IndexDBLoader extends LoaderBase {
 
                 if (itemName && hash && (hashMap[itemName] === hash || pinnedSet.has(itemName))) {
                     readonlySet.add(itemName);
-                    if (await this.getModData(itemName, db)) {
+                    if (await this.hasModData(itemName, db)) {
                         if (!enabledSet.has(itemName) && !hiddenSet.has(itemName)) enabledSet.add(itemName);
                         if (bundledItem?.dataParts) bundledItem.dataParts.length = 0;
                         if (bundledItem?.data) bundledItem.data = '';
@@ -1028,8 +1035,8 @@ export class IndexDBLoader extends LoaderBase {
                 }
                 const name = bootJson.name;
                 readonlySet.add(name);
-                const oldData = await this.getModData(name, db);
-                if (!oldData || (hash && hashMap[name] !== hash)) {
+                const exists = await this.hasModData(name, db);
+                if (!exists || (hash && hashMap[name] !== hash)) {
                     await this.setModData(name, data, db);
                     if (hash) hashMap[name] = hash;
                 }
@@ -1086,113 +1093,164 @@ export class IndexDBLoader extends LoaderBase {
         return Math.max(baseSize, Math.ceil(expectedSize / baseSize) * baseSize);
     }
 
-    static isModPartsRecord(value: any): value is IndexDBModPartsRecord {
-        return Array.isArray(value)
-            && value.length === 4
-            && typeof value[0] === 'number'
-            && typeof value[1] === 'number'
-            && typeof value[2] === 'number'
-            && isString(value[3]);
+    static isModPartsRecord(value: unknown): value is IndexDBModPartsRecord {
+        return Array.isArray(value) && value.length === 4
+            && value.slice(0, 3).every(item => Number.isSafeInteger(item) && item > 0)
+            && typeof value[3] === 'string' && value[3].length > 0
+            && Math.ceil(value[2] / value[0]) === value[1];
     }
 
-    static async deleteModParts(name: string, record: IndexDBModPartsRecord, db = createStore(IndexDBLoader.K.dbName, IndexDBLoader.K.storeName)) {
-        const [, partCount, , partKey] = record;
-        const partKeys = Array.from({ length: partCount }, (_, i) => this.calcModPartKey(name, partKey, i));
-        await Promise.all(partKeys.map(partKeyName => keyval_del(partKeyName, db)));
+    private static metadataKey(name: string) {
+        return `${this.calcModNameKey(name)}:metadata`;
     }
 
-    static async getModData(name: string, db = createStore(IndexDBLoader.K.dbName, IndexDBLoader.K.storeName)): Promise<ModZipData | undefined> {
+    private static async readStoredMetadata(name: string, db: UseStore): Promise<StoredModMetadata | undefined> {
+        const value = await keyval_get(this.metadataKey(name), db);
+        if (!isPlainObject(value) || !Number.isSafeInteger(value.byteLength) || Number(value.byteLength) <= 0
+            || typeof value.revision !== 'string'
+            || (value.parts !== undefined && !this.isModPartsRecord(value.parts))) return undefined;
+        return value as unknown as StoredModMetadata;
+    }
+
+    static async hasModData(name: string, db = createStore(this.K.dbName, this.K.storeName)): Promise<boolean> {
+        let metadata = await this.readStoredMetadata(name, db);
+        if (!metadata) {
+            // Old installs have no metadata. Chunked records are small; inline data migrates once.
+            const value = await keyval_get(this.calcModNameKey(name), db);
+            const byteLength = this.isModPartsRecord(value) ? value[2]
+                : value instanceof Uint8Array ? value.byteLength : isString(value) ? Math.floor(value.length * 3 / 4) : 0;
+            if (!byteLength) return false;
+            metadata = {byteLength, revision: this.makeModPartKey(), parts: this.isModPartsRecord(value) ? value : undefined};
+            await keyval_set(this.metadataKey(name), metadata, db);
+        }
+        const parts = metadata.parts;
+        const keys = [this.calcModNameKey(name), ...parts
+            ? Array.from({length: parts[1]}, (_, index) => this.calcModPartKey(name, parts[3], index)) : []];
+        return db('readonly', async store => {
+            const counts = await Promise.all(keys.map(key => promisifyRequest<number>(store.count(key))));
+            return counts.every(count => count === 1);
+        });
+    }
+
+    static async getModMetadata(name: string, db = createStore(this.K.dbName, this.K.storeName)): Promise<ModBootJson | undefined> {
+        if (!await this.hasModData(name, db)) return undefined;
+        const metadata = (await this.readStoredMetadata(name, db))!;
+        if (ModZipReader.validateBootJson(metadata.bootJson)) return metadata.bootJson;
+        const data = await this.getModData(name, db);
+        if (!data) return undefined;
+        const bootJson = await modBootJson(data).catch(() => undefined);
+        if (!bootJson || isString(bootJson)) return undefined;
+        // A concurrent import must not inherit metadata from the replaced archive.
+        let unchanged = false;
+        await db('readwrite', store => {
+            store.get(this.metadataKey(name)).onsuccess = event => {
+                const current = (event.target as IDBRequest<StoredModMetadata>).result;
+                if (current?.revision === metadata.revision) {
+                    unchanged = true;
+                    store.put({...current, bootJson}, this.metadataKey(name));
+                }
+            };
+            return promisifyRequest(store.transaction);
+        });
+        return unchanged ? bootJson : (await this.readStoredMetadata(name, db))?.bootJson;
+    }
+
+    static async deleteModParts(name: string, record: IndexDBModPartsRecord, db = createStore(this.K.dbName, this.K.storeName)) {
+        for (let index = 0; index < record[1]; index += 32) {
+            await delMany(Array.from({length: Math.min(32, record[1] - index)}, (_, offset) =>
+                this.calcModPartKey(name, record[3], index + offset)), db);
+        }
+    }
+
+    static async getModData(name: string, db = createStore(this.K.dbName, this.K.storeName)): Promise<ModZipData | undefined> {
         const value = await keyval_get(this.calcModNameKey(name), db);
         if (!this.isModPartsRecord(value)) {
-            return value;
+            return isString(value) || value instanceof Uint8Array ? value : undefined;
         }
-        const [, partCount, byteLength, partKey] = value;
-        const partKeys = Array.from({ length: partCount }, (_, i) => this.calcModPartKey(name, partKey, i));
-        const parts = await Promise.all(partKeys.map(partKeyName => keyval_get(partKeyName, db)));
+        const [partSize, partCount, byteLength, partKey] = value;
         const result = new Uint8Array(byteLength);
-        let offset = 0;
-        for (let i = 0; i < parts.length; i++) {
-            const part = parts[i];
-            if (!(part instanceof Uint8Array)) {
-                console.error('ModLoader ====== IndexDBLoader getModData() part invalid:', [name, i]);
-                return undefined;
+        const batchSize = Math.max(1, Math.floor(getRuntimeBudget().chunkBytes / partSize));
+        for (let index = 0; index < partCount; index += batchSize) {
+            const keys = Array.from({length: Math.min(batchSize, partCount - index)}, (_, offset) =>
+                this.calcModPartKey(name, partKey, index + offset));
+            const parts = await getMany(keys, db);
+            for (let offset = 0; offset < parts.length; offset++) {
+                const part = parts[offset];
+                const position = (index + offset) * partSize;
+                if (!(part instanceof Uint8Array) || part.length !== Math.min(partSize, byteLength - position)) {
+                    console.error('ModLoader: incomplete stored archive', name, index + offset);
+                    return undefined;
+                }
+                result.set(part, position);
             }
-            result.set(part, offset);
-            offset += part.length;
         }
         return result;
     }
 
-    static async setModData(name: string, modData: ModZipData, db = createStore(IndexDBLoader.K.dbName, IndexDBLoader.K.storeName)) {
-        const k = this.calcModNameKey(name);
-        const oldValue = await keyval_get(k, db);
-        const modBin = isString(modData) ? base64ToUint8Array(modData) : modData;
-        const partSize = this.getModPartSize(modBin.length);
-        if (modBin.length <= partSize) {
-            await keyval_set(k, modBin, db);
-            if (this.isModPartsRecord(oldValue)) {
-                await this.deleteModParts(name, oldValue, db);
+    private static async writeModParts(
+        name: string, byteLength: number, partSize: number, readPart: (index: number) => Uint8Array,
+        db: UseStore, bootJson?: ModBootJson,
+    ) {
+        const key = this.calcModNameKey(name);
+        const oldValue = await keyval_get(key, db);
+        const partCount = Math.ceil(byteLength / partSize);
+        const record: IndexDBModPartsRecord = [partSize, partCount, byteLength, this.makeModPartKey()];
+        const metadata: StoredModMetadata = {byteLength, revision: record[3], bootJson};
+        if (partCount === 1) {
+            await setMany([[key, readPart(0)], [this.metadataKey(name), metadata]], db);
+        } else {
+            metadata.parts = record;
+            const batchSize = Math.max(1, Math.floor(getRuntimeBudget().chunkBytes / partSize));
+            try {
+                for (let index = 0; index < partCount; index += batchSize) {
+                    const batch: [string, Uint8Array][] = [];
+                    for (let offset = index; offset < Math.min(index + batchSize, partCount); offset++) {
+                        const part = readPart(offset);
+                        if (part.length !== Math.min(partSize, byteLength - offset * partSize)) throw new Error('Invalid mod data part length');
+                        batch.push([this.calcModPartKey(name, record[3], offset), part]);
+                    }
+                    await setMany(batch, db);
+                    await yieldToMainThread();
+                }
+                // Readers see either the complete old archive or the complete replacement.
+                await setMany([[key, record], [this.metadataKey(name), metadata]], db);
+            } catch (error) {
+                await this.deleteModParts(name, record, db).catch(cleanupError => console.error('Cannot clean failed mod import', cleanupError));
+                throw error;
             }
-            return;
         }
-        const partCount = Math.ceil(modBin.length / partSize);
-        const partKey = this.makeModPartKey();
-        const partWrites: [string, Uint8Array][] = [];
-        for (let i = 0; i < partCount; i++) {
-            const start = i * partSize;
-            const end = Math.min(start + partSize, modBin.length);
-            partWrites.push([this.calcModPartKey(name, partKey, i), modBin.slice(start, end)]);
-        }
-        await Promise.all(partWrites.map(([key, part]) => keyval_set(key, part, db)));
-        const record: IndexDBModPartsRecord = [partSize, partCount, modBin.length, partKey];
-        await keyval_set(k, record, db);
-        if (this.isModPartsRecord(oldValue)) {
-            await this.deleteModParts(name, oldValue, db);
-        }
+        if (this.isModPartsRecord(oldValue)) await this.deleteModParts(name, oldValue, db);
     }
 
-    static async modDataFromBase64Parts(name: string, dataParts: string[], db = createStore(IndexDBLoader.K.dbName, IndexDBLoader.K.storeName)) {
-        const k = this.calcModNameKey(name);
-        const oldValue = await keyval_get(k, db);
-        if (dataParts.length === 1) {
-            await keyval_set(k, base64ToUint8Array(dataParts[0]), db);
-            if (this.isModPartsRecord(oldValue)) {
-                await this.deleteModParts(name, oldValue, db);
-            }
-            return;
-        }
-        const partKey = this.makeModPartKey();
-        let byteLength = 0;
-        let firstPartLength = 0;
-        const partWrites: [string, Uint8Array][] = [];
-        for (let i = 0; i < dataParts.length; i++) {
-            const part = base64ToUint8Array(dataParts[i]);
-            if (i === 0) firstPartLength = part.length;
-            byteLength += part.length;
-            partWrites.push([this.calcModPartKey(name, partKey, i), part]);
-        }
-        await Promise.all(partWrites.map(([key, part]) => keyval_set(key, part, db)));
-        const record: IndexDBModPartsRecord = [firstPartLength, dataParts.length, byteLength, partKey];
-        await keyval_set(k, record, db);
-        if (this.isModPartsRecord(oldValue)) {
-            await this.deleteModParts(name, oldValue, db);
-        }
+    static async setModData(name: string, modData: ModZipData, db = createStore(this.K.dbName, this.K.storeName), bootJson?: ModBootJson) {
+        const bytes = isString(modData) ? base64ToUint8Array(modData) : modData;
+        if (!bytes.byteLength) throw new Error('Cannot store an empty mod');
+        const partSize = this.getModPartSize(bytes.byteLength);
+        await this.writeModParts(name, bytes.byteLength, partSize,
+            index => bytes.slice(index * partSize, Math.min((index + 1) * partSize, bytes.length)), db, bootJson);
     }
 
-    static async delModData(name: string, db = createStore(IndexDBLoader.K.dbName, IndexDBLoader.K.storeName)) {
-        const k = this.calcModNameKey(name);
-        const oldValue = await keyval_get(k, db);
-        if (this.isModPartsRecord(oldValue)) {
-            await this.deleteModParts(name, oldValue, db);
-        }
-        await keyval_del(k, db);
+    static async modDataFromBase64Parts(name: string, dataParts: string[], db = createStore(this.K.dbName, this.K.storeName)) {
+        if (!dataParts.length) throw new Error('Cannot store an empty mod');
+        const partSize = base64ToUint8Array(dataParts[0]).length;
+        const lastSize = base64ToUint8Array(dataParts[dataParts.length - 1]).length;
+        if (!partSize || !lastSize || lastSize > partSize) throw new Error('Invalid mod data parts');
+        await this.writeModParts(name, partSize * (dataParts.length - 1) + lastSize, partSize,
+            index => base64ToUint8Array(dataParts[index]), db);
     }
 
-    static async addMod(name: string, modBase64String: string | Uint8Array) {
+    static async delModData(name: string, db = createStore(this.K.dbName, this.K.storeName)) {
+        const key = this.calcModNameKey(name);
+        const oldValue = await keyval_get(key, db);
+        await delMany([key, this.metadataKey(name)], db);
+        if (this.isModPartsRecord(oldValue)) await this.deleteModParts(name, oldValue, db);
+    }
+
+    static async addMod(name: string, modBase64String: string | Uint8Array, bootJson?: ModBootJson) {
         const l = new Set(await this.listMod() || []);
         l.add(name);
         const db = createStore(IndexDBLoader.K.dbName, IndexDBLoader.K.storeName);
-        await this.setModData(name, modBase64String, db);
+        await this.setModData(name, modBase64String, db, bootJson);
         await keyval_set(IndexDBLoader.K.list, JSON.stringify(Array.from(l)), db);
         // importing over a bundled (readonly / hash-tracked) mod pins the user's override so
         // syncBundledModList keeps it instead of reverting to the embedded default on next boot.

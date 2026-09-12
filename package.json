@@ -4,6 +4,7 @@
   "description": "SugarCube2 mod loader",
   "private": true,
   "scripts": {
+    "test": "bun test ./test/*.test.ts",
     "ts:BeforeSC2:w": "tsc -w -p ./src/BeforeSC2/tsconfig.json",
     "webpack:BeforeSC2:w": "webpack -w -c ./webpack.config.js",
     "webpack:BeforeSC2-comp:w": "webpack -w -c ./webpack-comp.config.js",
@@ -56,6 +57,7 @@
     "browserslist": "^4.22.1",
     "css-loader": "^6.8.1",
     "expose-loader": "^4.1.0",
+    "fake-indexeddb": "6.2.5",
     "fork-ts-checker-webpack-plugin": "^8.0.0",
     "html-webpack-plugin": "^5.5.3",
     "nodemon": "^3.0.1",

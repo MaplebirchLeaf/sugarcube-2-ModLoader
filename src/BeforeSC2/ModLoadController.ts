@@ -391,8 +391,12 @@ export class ModLoadController implements ModLoadControllerCallback {
         return await IndexDBLoader.loadReadonlyModList() || [];
     }
 
-    public addModIndexDB(name: string, modBase64String: string | Uint8Array) {
-        return IndexDBLoader.addMod(name, modBase64String);
+    public addModIndexDB(name: string, modBase64String: string | Uint8Array, bootJson?: ModBootJson) {
+        return IndexDBLoader.addMod(name, modBase64String, bootJson);
+    }
+
+    public getStoredModInfoIndexDB(name: string): Promise<ModBootJson | undefined> {
+        return IndexDBLoader.getModMetadata(name);
     }
 
     public removeModIndexDB(name: string) {
