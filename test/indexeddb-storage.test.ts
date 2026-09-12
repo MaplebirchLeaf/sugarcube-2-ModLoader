@@ -12,6 +12,43 @@ const manifest = {name: 'sample', version: '1.0.0', styleFileList: [], scriptFil
 const mib = 1024 * 1024;
 
 describe('IndexedDB mod archives', () => {
+    test('concurrent imports preserve both enabled names, archives and pinned overrides', async () => {
+        const originalName = IndexDBLoader.K.dbName;
+        IndexDBLoader.K.dbName = `concurrent-imports-${crypto.randomUUID()}`;
+        try {
+            await IndexDBLoader.setReadonlyModList(['first', 'second']);
+            await Promise.all([
+                IndexDBLoader.addMod('first', new Uint8Array([1])),
+                IndexDBLoader.addMod('second', new Uint8Array([2])),
+            ]);
+            expect((await IndexDBLoader.listMod())?.sort()).toEqual(['first', 'second']);
+            expect((await IndexDBLoader.loadPinnedModList())?.sort()).toEqual(['first', 'second']);
+            expect(await IndexDBLoader.getModData('first')).toEqual(new Uint8Array([1]));
+            expect(await IndexDBLoader.getModData('second')).toEqual(new Uint8Array([2]));
+            await Promise.all([IndexDBLoader.removePinnedMod('first'), IndexDBLoader.addPinnedMod('third')]);
+            expect((await IndexDBLoader.loadPinnedModList())?.sort()).toEqual(['second', 'third']);
+        } finally {
+            IndexDBLoader.K.dbName = originalName;
+        }
+    });
+
+    test('removing one mod does not overwrite another concurrent import in the enabled list', async () => {
+        const originalName = IndexDBLoader.K.dbName;
+        IndexDBLoader.K.dbName = `concurrent-remove-${crypto.randomUUID()}`;
+        try {
+            await IndexDBLoader.addMod('old', new Uint8Array([1]));
+            await Promise.all([
+                IndexDBLoader.removeMod('old'),
+                IndexDBLoader.addMod('new', new Uint8Array([2])),
+            ]);
+            expect(await IndexDBLoader.listMod()).toEqual(['new']);
+            expect(await IndexDBLoader.getModData('old')).toBeUndefined();
+            expect(await IndexDBLoader.getModData('new')).toEqual(new Uint8Array([2]));
+        } finally {
+            IndexDBLoader.K.dbName = originalName;
+        }
+    });
+
     test('presence and cached metadata do not read archive payloads', async () => {
         await IndexDBLoader.setModData('sample', new Uint8Array(3 * mib), db, manifest as never);
         const reads: string[] = [];

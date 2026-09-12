@@ -1,5 +1,5 @@
 import JSZip from "jszip";
-import {get as keyval_get, set as keyval_set, del as keyval_del, setMany, delMany, getMany, promisifyRequest, createStore, UseStore} from 'idb-keyval';
+import {get as keyval_get, set as keyval_set, del as keyval_del, update as keyval_update, setMany, delMany, getMany, promisifyRequest, createStore, UseStore} from 'idb-keyval';
 import {getRuntimeBudget} from './RuntimeBudget';
 import {SC2DataInfo} from "./SC2DataInfoCache";
 import {checkDependenceInfo, checkModBootJsonAddonPlugin, ModBootJson, ModImgGetterDefault, ModInfo} from "./ModLoader";
@@ -801,6 +801,14 @@ async function saveStringList(key: string, modeList: string[], db = createStore(
     await keyval_set(key, JSON.stringify([...new Set(modeList)]), db);
 }
 
+async function updateStringList(key: string, change: (list: string[]) => string[], db: UseStore): Promise<void> {
+    await keyval_update<string>(key, raw => {
+        const list: unknown = raw ? JSON5.parse(raw) : [];
+        if (!isStringArray(list)) throw new Error(`Invalid stored mod list: ${key}`);
+        return JSON.stringify([...new Set(change(list))]);
+    }, db);
+}
+
 async function loadStringRecord(key: string, db = createStore(IndexDBLoader.K.dbName, IndexDBLoader.K.storeName)): Promise<Record<string, string>> {
     const raw = await keyval_get(key, db);
     if (!raw) return {};
@@ -945,13 +953,11 @@ export class IndexDBLoader extends LoaderBase {
     }
 
     static async addPinnedMod(name: string, db = createStore(IndexDBLoader.K.dbName, IndexDBLoader.K.storeName)) {
-        const pinnedList = await this.loadPinnedModList(db) || [];
-        if (!pinnedList.includes(name)) await this.setPinnedModList([...pinnedList, name], db);
+        await updateStringList(this.K.pinned, list => [...list, name], db);
     }
 
     static async removePinnedMod(name: string, db = createStore(IndexDBLoader.K.dbName, IndexDBLoader.K.storeName)) {
-        const pinnedList = await this.loadPinnedModList(db) || [];
-        await this.setPinnedModList(pinnedList.filter(T => T !== name), db);
+        await updateStringList(this.K.pinned, list => list.filter(item => item !== name), db);
     }
 
     static async isPinnedMod(name: string, db = createStore(IndexDBLoader.K.dbName, IndexDBLoader.K.storeName)): Promise<boolean> {
@@ -1285,11 +1291,9 @@ export class IndexDBLoader extends LoaderBase {
     }
 
     static async addMod(name: string, modBase64String: string | Uint8Array, bootJson?: ModBootJson) {
-        const l = new Set(await this.listMod() || []);
-        l.add(name);
         const db = createStore(IndexDBLoader.K.dbName, IndexDBLoader.K.storeName);
         await this.setModData(name, modBase64String, db, bootJson);
-        await keyval_set(IndexDBLoader.K.list, JSON.stringify(Array.from(l)), db);
+        await updateStringList(this.K.list, list => [...list, name], db);
         // importing over a bundled (readonly / hash-tracked) mod pins the user's override so
         // syncBundledModList keeps it instead of reverting to the embedded default on next boot.
         const readonlyList = await this.loadReadonlyModList() || [];
@@ -1317,13 +1321,9 @@ export class IndexDBLoader extends LoaderBase {
             console.warn('ModLoader ====== IndexDBLoader removeMod() readonly mod cannot remove:', name);
             return false;
         }
-        let l = await this.listMod() || [];
-        l = l.filter(T => T !== name);
-        let lH = await this.loadHiddenModList() || [];
-        lH = lH.filter(T => T !== name);
         const db = createStore(IndexDBLoader.K.dbName, IndexDBLoader.K.storeName);
-        await keyval_set(IndexDBLoader.K.list, JSON.stringify(l), db);
-        await keyval_set(IndexDBLoader.K.hidden, JSON.stringify(lH), db);
+        await updateStringList(this.K.list, list => list.filter(item => item !== name), db);
+        await updateStringList(this.K.hidden, list => list.filter(item => item !== name), db);
         await this.delModData(name, db);
         return true;
     }
