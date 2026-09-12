@@ -101,4 +101,17 @@ describe('IndexedDB mod archives', () => {
             read.mockRestore();
         }
     });
+
+    test('metadata lookup tolerates deletion after its presence check', async () => {
+        await IndexDBLoader.setModData('sample', new Uint8Array([1]), db, manifest as never);
+        const presence = spyOn(IndexDBLoader, 'hasModData').mockImplementation(async () => {
+            await IndexDBLoader.delModData('sample', db);
+            return true;
+        });
+        try {
+            expect(await IndexDBLoader.getModMetadata('sample', db)).toBeUndefined();
+        } finally {
+            presence.mockRestore();
+        }
+    });
 });

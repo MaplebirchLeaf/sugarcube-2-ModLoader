@@ -1134,7 +1134,8 @@ export class IndexDBLoader extends LoaderBase {
 
     static async getModMetadata(name: string, db = createStore(this.K.dbName, this.K.storeName)): Promise<ModBootJson | undefined> {
         if (!await this.hasModData(name, db)) return undefined;
-        const metadata = (await this.readStoredMetadata(name, db))!;
+        const metadata = await this.readStoredMetadata(name, db);
+        if (!metadata) return undefined;
         if (ModZipReader.validateBootJson(metadata.bootJson)) return metadata.bootJson;
         const data = await this.getModData(name, db);
         if (!data) return undefined;
