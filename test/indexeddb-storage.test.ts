@@ -114,4 +114,61 @@ describe('IndexedDB mod archives', () => {
             presence.mockRestore();
         }
     });
+
+    test('legacy metadata migration cannot overwrite a concurrently imported archive', async () => {
+        await IndexDBLoader.setModData('sample', new Uint8Array(3 * mib), db);
+        await del(`${IndexDBLoader.calcModNameKey('sample')}:metadata`, db);
+        const currentManifest = {...manifest, version: '2.0.0'};
+        let changed = false;
+        const observed: UseStore = async (mode, callback) => {
+            if (mode === 'readwrite' && !changed) {
+                changed = true;
+                await IndexDBLoader.setModData('sample', new Uint8Array([2]), db, currentManifest as never);
+            }
+            return db(mode, callback);
+        };
+        expect(await IndexDBLoader.hasModData('sample', observed)).toBe(true);
+        expect(await IndexDBLoader.getModMetadata('sample', db)).toEqual(currentManifest);
+        expect(await IndexDBLoader.getModData('sample', db)).toEqual(new Uint8Array([2]));
+    });
+
+    test('a replacement between chunk batches retries the new complete archive', async () => {
+        await IndexDBLoader.setModData('sample', new Uint8Array(getRuntimeBudget().chunkBytes * 2 + 1).fill(1), db);
+        let reads = 0;
+        const observed: UseStore = async (mode, callback) => {
+            if (mode === 'readonly' && ++reads === 3) {
+                await IndexDBLoader.setModData('sample', new Uint8Array([2]), db);
+            }
+            return db(mode, callback);
+        };
+        expect(await IndexDBLoader.getModData('sample', observed)).toEqual(new Uint8Array([2]));
+    });
+
+    test('continuous replacements stop with a retryable error instead of looping forever', async () => {
+        const data = new Uint8Array(getRuntimeBudget().chunkBytes + 1);
+        await IndexDBLoader.setModData('sample', data, db);
+        let replaceBeforeNextRead = false;
+        let replacements = 0;
+        const observed: UseStore = async (mode, callback) => {
+            if (replaceBeforeNextRead) {
+                replaceBeforeNextRead = false;
+                replacements++;
+                await IndexDBLoader.setModData('sample', data, db);
+            }
+            return db(mode, store => {
+                const original = store.get.bind(store);
+                store.get = key => {
+                    const request = original(key);
+                    if (String(key).includes(':part:')) request.addEventListener('success', () => {
+                        if (request.result instanceof Uint8Array) replaceBeforeNextRead = true;
+                    });
+                    return request;
+                };
+                return callback(store);
+            });
+        };
+        await expect(IndexDBLoader.getModData('sample', observed)).rejects.toThrow('changed repeatedly');
+        expect(replacements).toBe(3);
+        expect(await IndexDBLoader.getModData('sample', db)).toEqual(data);
+    });
 });

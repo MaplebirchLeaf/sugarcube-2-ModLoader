@@ -1104,32 +1104,54 @@ export class IndexDBLoader extends LoaderBase {
         return `${this.calcModNameKey(name)}:metadata`;
     }
 
+    private static validateStoredMetadata(value: unknown): value is StoredModMetadata {
+        return isPlainObject(value) && Number.isSafeInteger(value.byteLength) && Number(value.byteLength) > 0
+            && typeof value.revision === 'string'
+            && (value.parts === undefined || (this.isModPartsRecord(value.parts) && value.parts[2] === value.byteLength));
+    }
+
     private static async readStoredMetadata(name: string, db: UseStore): Promise<StoredModMetadata | undefined> {
         const value = await keyval_get(this.metadataKey(name), db);
-        if (!isPlainObject(value) || !Number.isSafeInteger(value.byteLength) || Number(value.byteLength) <= 0
-            || typeof value.revision !== 'string'
-            || (value.parts !== undefined && !this.isModPartsRecord(value.parts))) return undefined;
-        return value as unknown as StoredModMetadata;
+        return this.validateStoredMetadata(value) ? value : undefined;
     }
 
     static async hasModData(name: string, db = createStore(this.K.dbName, this.K.storeName)): Promise<boolean> {
-        let metadata = await this.readStoredMetadata(name, db);
-        if (!metadata) {
-            // Old installs have no metadata. Chunked records are small; inline data migrates once.
-            const value = await keyval_get(this.calcModNameKey(name), db);
-            const byteLength = this.isModPartsRecord(value) ? value[2]
-                : value instanceof Uint8Array ? value.byteLength : isString(value) ? Math.floor(value.length * 3 / 4) : 0;
-            if (!byteLength) return false;
-            metadata = {byteLength, revision: this.makeModPartKey(), parts: this.isModPartsRecord(value) ? value : undefined};
-            await keyval_set(this.metadataKey(name), metadata, db);
-        }
-        const parts = metadata.parts;
-        const keys = [this.calcModNameKey(name), ...parts
-            ? Array.from({length: parts[1]}, (_, index) => this.calcModPartKey(name, parts[3], index)) : []];
-        return db('readonly', async store => {
-            const counts = await Promise.all(keys.map(key => promisifyRequest<number>(store.count(key))));
-            return counts.every(count => count === 1);
+        const inspect = (mode: IDBTransactionMode) => db(mode, store => {
+            let exists: boolean | undefined;
+            const checkKeys = (metadata: StoredModMetadata) => {
+                const parts = metadata.parts;
+                const keys = [this.calcModNameKey(name), ...parts
+                    ? Array.from({length: parts[1]}, (_, index) => this.calcModPartKey(name, parts[3], index)) : []];
+                Promise.all(keys.map(key => promisifyRequest<number>(store.count(key))))
+                    .then(counts => { exists = counts.every(count => count === 1); }, () => { exists = false; });
+            };
+            store.get(this.metadataKey(name)).onsuccess = event => {
+                const metadata: unknown = (event.target as IDBRequest).result;
+                if (this.validateStoredMetadata(metadata)) {
+                    checkKeys(metadata);
+                } else if (mode === 'readwrite') {
+                    // Legacy migration reads the current head under the same write transaction.
+                    // A concurrent import cannot have its newer metadata overwritten by this backfill.
+                    store.get(this.calcModNameKey(name)).onsuccess = headEvent => {
+                        const value: unknown = (headEvent.target as IDBRequest).result;
+                        const byteLength = this.isModPartsRecord(value) ? value[2]
+                            : value instanceof Uint8Array ? value.byteLength : isString(value) ? Math.floor(value.length * 3 / 4) : 0;
+                        if (!byteLength) {
+                            exists = false;
+                            return;
+                        }
+                        const migrated: StoredModMetadata = {
+                            byteLength, revision: this.makeModPartKey(), parts: this.isModPartsRecord(value) ? value : undefined,
+                        };
+                        store.put(migrated, this.metadataKey(name));
+                        checkKeys(migrated);
+                    };
+                }
+            };
+            return promisifyRequest(store.transaction).then(() => exists);
         });
+        // Warm checks only read metadata and count keys, all from one consistent snapshot.
+        return await inspect('readonly') ?? await inspect('readwrite') ?? false;
     }
 
     static async getModMetadata(name: string, db = createStore(this.K.dbName, this.K.storeName)): Promise<ModBootJson | undefined> {
@@ -1164,10 +1186,26 @@ export class IndexDBLoader extends LoaderBase {
     }
 
     static async getModData(name: string, db = createStore(this.K.dbName, this.K.storeName)): Promise<ModZipData | undefined> {
-        const value = await keyval_get(this.calcModNameKey(name), db);
-        if (!this.isModPartsRecord(value)) {
-            return isString(value) || value instanceof Uint8Array ? value : undefined;
+        let value: unknown = await keyval_get(this.calcModNameKey(name), db);
+        for (let attempt = 0; attempt < 3; attempt++) {
+            if (!this.isModPartsRecord(value)) {
+                return isString(value) || value instanceof Uint8Array ? value : undefined;
+            }
+            const result = await this.readModParts(name, value, db);
+            if (result) return result;
+            const current: unknown = await keyval_get(this.calcModNameKey(name), db);
+            if (this.isModPartsRecord(current) && value.every((part, index) => part === current[index])) {
+                console.error('ModLoader: incomplete stored archive', name);
+                return undefined;
+            }
+            // Replacement commits its new head before deleting the old chunks. Retry that
+            // new generation after releasing the incomplete buffer, with a finite retry limit.
+            value = current;
         }
+        throw new Error(`Stored mod [${name}] changed repeatedly during reading; please retry`);
+    }
+
+    private static async readModParts(name: string, value: IndexDBModPartsRecord, db: UseStore): Promise<Uint8Array | undefined> {
         const [partSize, partCount, byteLength, partKey] = value;
         const result = new Uint8Array(byteLength);
         const batchSize = Math.max(1, Math.floor(getRuntimeBudget().chunkBytes / partSize));
@@ -1179,7 +1217,6 @@ export class IndexDBLoader extends LoaderBase {
                 const part = parts[offset];
                 const position = (index + offset) * partSize;
                 if (!(part instanceof Uint8Array) || part.length !== Math.min(partSize, byteLength - position)) {
-                    console.error('ModLoader: incomplete stored archive', name, index + offset);
                     return undefined;
                 }
                 result.set(part, position);
