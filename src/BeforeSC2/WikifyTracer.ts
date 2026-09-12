@@ -324,7 +324,7 @@ export class WikifyTracer {
             // short stop
             return text;
         }
-        for (const key of this.callbackCount.order.beforeWikify) {
+        for (const key of this.callbackCount.order.beforeWidget) {
             const callback = this.callbackTable.get(key);
             if (!callback) {
                 // never go there
