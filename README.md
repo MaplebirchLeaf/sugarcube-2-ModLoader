@@ -1,6 +1,20 @@
 
 # ModLoader
 
+## Thalia 2.102.0
+
+This version adds `ModLoadController.getStoredModInfoIndexDB(name)` to read the stored
+`boot.json`, including disabled mods, and an optional validated `bootJson` argument to
+`addModIndexDB(name, data, bootJson)`. Existing archives remain compatible; their metadata
+is populated on first lookup. Mods using these APIs should require ModLoader `^2.102.0`.
+
+此版本新增已安装模组的元数据查询（包含已禁用模组），并允许写入时传入已校验的
+`boot.json`。旧档案保持兼容，首次查询时补充元数据缓存；使用这些接口的模组应依赖
+ModLoader `^2.102.0`。模组初始化与脚本执行顺序保持不变。
+
+`corepack yarn test` runs the Bun regression tests. Runtime builds default to production;
+set `NODE_ENV=development` for debugging. Tests require Bun on `PATH`.
+
 ---
 
 请从ModLoader/actions下载预编译版ModLoader：[ModLoader/actions](https://github.com/Lyoko-Jeremie/sugarcube-2-ModLoader/actions)   
