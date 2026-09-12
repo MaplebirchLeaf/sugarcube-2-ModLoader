@@ -5,9 +5,9 @@ import {getGlobal} from "./getGlobal";
 // import {Inject4Jquery} from "./JqueryInjector";
 
 
-console.log('getGlobal()', getGlobal());
-console.log('getGlobal().document', getGlobal().document);
-console.log('getGlobal().jQuery', getGlobal().jQuery);
+if (process.env.NODE_ENV === 'development') {
+    console.log('ModLoader environment', getGlobal());
+}
 
 const thisWin: Window = getGlobal();
 
@@ -19,4 +19,3 @@ thisWin.modAddonPluginManager = thisWin.modSC2DataManager.getAddonPluginManager(
 thisWin.modSC2JsEvalContext = thisWin.modSC2DataManager.getSC2JsEvalContext();
 
 // Inject4Jquery(thisWin);
-

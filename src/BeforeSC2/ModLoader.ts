@@ -24,6 +24,7 @@ import {
 import {LRUCache} from 'lru-cache';
 import JSZip from 'jszip';
 import {JSZipLikeReadOnlyInterface} from "./JSZipLikeReadOnlyInterface";
+import {getRuntimeBudget} from './RuntimeBudget';
 
 export interface IModImgGetter {
     /**
@@ -45,6 +46,8 @@ export interface ImgLruCacheItemType {
 
 export const StaticModImgLruCache = new LRUCache<string, ImgLruCacheItemType>({
     max: 30,
+    maxSize: getRuntimeBudget().imageCacheBytes,
+    sizeCalculation: item => Math.max(1, item.imageBase64.length * 2),
     ttl: 1000 * 60 * 1,
     dispose: (value: ImgLruCacheItemType, key: string, reason: LRUCache.DisposeReason) => {
         // console.log('ModImgLruCache dispose', [value], [reason]);
@@ -52,6 +55,10 @@ export const StaticModImgLruCache = new LRUCache<string, ImgLruCacheItemType>({
     updateAgeOnGet: true,
     updateAgeOnHas: true,
 });
+
+const pendingImages = new Map<string, Promise<string | undefined>>();
+const imageArchiveIds = new WeakMap<ModZipReader, number>();
+let nextImageArchiveId = 0;
 
 export interface IModImgGetterLRUCache {
     get(path: string): ImgLruCacheItemType | undefined;
@@ -82,7 +89,12 @@ export class ModImgGetterDefault implements IModImgGetter {
             return undefined;
         }
         // add mod prefix to cache path
-        const key = `[${this.modName}]_${this.imgPath}`;
+        let archiveId = imageArchiveIds.get(this.zip);
+        if (archiveId === undefined) {
+            archiveId = nextImageArchiveId++;
+            imageArchiveIds.set(this.zip, archiveId);
+        }
+        const key = `[${archiveId}][${this.modName}]_${this.imgPath}`;
         if (this.imgCache) {
             return this.imgCache;
         }
@@ -90,6 +102,18 @@ export class ModImgGetterDefault implements IModImgGetter {
         if (cache) {
             return cache.invalid ? undefined : cache.imageBase64;
         }
+        const pending = pendingImages.get(key);
+        if (pending) return pending;
+        const task = this.readBase64Image(key);
+        pendingImages.set(key, task);
+        try {
+            return await task;
+        } finally {
+            pendingImages.delete(key);
+        }
+    }
+
+    private async readBase64Image(key: string): Promise<string | undefined> {
         const imgFile = this.zip.zip.file(this.imgPath);
         if (imgFile) {
             const data = await imgFile.async('base64');

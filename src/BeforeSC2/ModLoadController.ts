@@ -231,6 +231,9 @@ export class ModLoadController implements ModLoadControllerCallback {
                     }
                 }
                 if (!logOutput) {
+                    // Preserve the public chronological array and Moment timestamps while bounding retention.
+                    const excess = this.logRecordBeforeAnyLogHookRegister.length - 499;
+                    if (excess > 0) this.logRecordBeforeAnyLogHookRegister.splice(0, excess);
                     switch (T) {
                         case "logInfo":
                             this.logRecordBeforeAnyLogHookRegister.push({
