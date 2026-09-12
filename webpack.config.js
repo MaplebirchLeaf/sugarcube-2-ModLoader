@@ -3,7 +3,8 @@
 const path = require('path');
 // const HtmlWebpackPlugin = require('html-webpack-plugin');
 
-const isProduction = process.env.NODE_ENV == 'production';
+const isProduction = process.env.NODE_ENV !== 'development';
+const webpack = require('webpack');
 
 
 // const stylesHandler = 'style-loader';
@@ -35,6 +36,8 @@ const config = {
   //   port: 3000,
   // },
   plugins: [
+    // Runtime logs use numeric timestamps; keep Moment's API without bundling every locale.
+    new webpack.IgnorePlugin({resourceRegExp: /^\.\/locale$/, contextRegExp: /moment$/}),
 
     //      INFO: generate a html entry from the template
     // new HtmlWebpackPlugin({
