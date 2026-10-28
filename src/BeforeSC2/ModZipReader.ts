@@ -84,6 +84,7 @@ type IndexDBModPartsRecord = [
 interface StoredModMetadata {
     revision: string;
     byteLength: number;
+    bundledHash?: string;
     parts?: IndexDBModPartsRecord;
     bootJson?: ModBootJson;
 }
@@ -1002,7 +1003,11 @@ export class IndexDBLoader extends LoaderBase {
 
                 if (itemName && hash && (hashMap[itemName] === hash || pinnedSet.has(itemName))) {
                     readonlySet.add(itemName);
-                    if (await this.hasModData(itemName, db)) {
+                    const exists = await this.hasModData(itemName, db);
+                    const metadata = exists ? await this.readStoredMetadata(itemName, db) : undefined;
+                    // The catalogue alone cannot prove which archive is stored. Legacy entries
+                    // are refreshed once; imported overrides still require an explicit pin.
+                    if (exists && (pinnedSet.has(itemName) || metadata?.bundledHash === hash)) {
                         if (!enabledSet.has(itemName) && !hiddenSet.has(itemName)) enabledSet.add(itemName);
                         if (bundledItem?.dataParts) bundledItem.dataParts.length = 0;
                         if (bundledItem?.data) bundledItem.data = '';
@@ -1012,7 +1017,7 @@ export class IndexDBLoader extends LoaderBase {
 
                 if (itemName && hash && dataParts) {
                     readonlySet.add(itemName);
-                    await this.modDataFromBase64Parts(itemName, dataParts, db);
+                    await this.modDataFromBase64Parts(itemName, dataParts, db, hash);
                     dataParts.length = 0;
                     hashMap[itemName] = hash;
                     if (!enabledSet.has(itemName) && !hiddenSet.has(itemName)) enabledSet.add(itemName);
@@ -1020,7 +1025,7 @@ export class IndexDBLoader extends LoaderBase {
                 }
                 if (itemName && hash && data) {
                     readonlySet.add(itemName);
-                    await this.setModData(itemName, data, db);
+                    await this.setModData(itemName, data, db, undefined, hash);
                     bundledItem!.data = '';
                     hashMap[itemName] = hash;
                     if (!enabledSet.has(itemName) && !hiddenSet.has(itemName)) enabledSet.add(itemName);
@@ -1042,8 +1047,9 @@ export class IndexDBLoader extends LoaderBase {
                 const name = bootJson.name;
                 readonlySet.add(name);
                 const exists = await this.hasModData(name, db);
-                if (!exists || (hash && hashMap[name] !== hash)) {
-                    await this.setModData(name, data, db);
+                const metadata = exists ? await this.readStoredMetadata(name, db) : undefined;
+                if (!exists || (hash && (hashMap[name] !== hash || metadata?.bundledHash !== hash))) {
+                    await this.setModData(name, data, db, bootJson, hash || undefined);
                     if (hash) hashMap[name] = hash;
                 }
                 if (!enabledSet.has(name) && !hiddenSet.has(name)) enabledSet.add(name);
@@ -1233,13 +1239,13 @@ export class IndexDBLoader extends LoaderBase {
 
     private static async writeModParts(
         name: string, byteLength: number, partSize: number, readPart: (index: number) => Uint8Array,
-        db: UseStore, bootJson?: ModBootJson,
+        db: UseStore, bootJson?: ModBootJson, bundledHash?: string,
     ) {
         const key = this.calcModNameKey(name);
         const oldValue = await keyval_get(key, db);
         const partCount = Math.ceil(byteLength / partSize);
         const record: IndexDBModPartsRecord = [partSize, partCount, byteLength, this.makeModPartKey()];
-        const metadata: StoredModMetadata = {byteLength, revision: record[3], bootJson};
+        const metadata: StoredModMetadata = {byteLength, revision: record[3], bootJson, bundledHash};
         if (partCount === 1) {
             await setMany([[key, readPart(0)], [this.metadataKey(name), metadata]], db);
         } else {
@@ -1266,21 +1272,21 @@ export class IndexDBLoader extends LoaderBase {
         if (this.isModPartsRecord(oldValue)) await this.deleteModParts(name, oldValue, db);
     }
 
-    static async setModData(name: string, modData: ModZipData, db = createStore(this.K.dbName, this.K.storeName), bootJson?: ModBootJson) {
+    static async setModData(name: string, modData: ModZipData, db = createStore(this.K.dbName, this.K.storeName), bootJson?: ModBootJson, bundledHash?: string) {
         const bytes = isString(modData) ? base64ToUint8Array(modData) : modData;
         if (!bytes.byteLength) throw new Error('Cannot store an empty mod');
         const partSize = this.getModPartSize(bytes.byteLength);
         await this.writeModParts(name, bytes.byteLength, partSize,
-            index => bytes.slice(index * partSize, Math.min((index + 1) * partSize, bytes.length)), db, bootJson);
+            index => bytes.slice(index * partSize, Math.min((index + 1) * partSize, bytes.length)), db, bootJson, bundledHash);
     }
 
-    static async modDataFromBase64Parts(name: string, dataParts: string[], db = createStore(this.K.dbName, this.K.storeName)) {
+    static async modDataFromBase64Parts(name: string, dataParts: string[], db = createStore(this.K.dbName, this.K.storeName), bundledHash?: string) {
         if (!dataParts.length) throw new Error('Cannot store an empty mod');
         const partSize = base64ToUint8Array(dataParts[0]).length;
         const lastSize = base64ToUint8Array(dataParts[dataParts.length - 1]).length;
         if (!partSize || !lastSize || lastSize > partSize) throw new Error('Invalid mod data parts');
         await this.writeModParts(name, partSize * (dataParts.length - 1) + lastSize, partSize,
-            index => base64ToUint8Array(dataParts[index]), db);
+            index => base64ToUint8Array(dataParts[index]), db, undefined, bundledHash);
     }
 
     static async delModData(name: string, db = createStore(this.K.dbName, this.K.storeName)) {
