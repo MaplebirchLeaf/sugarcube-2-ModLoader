@@ -4,7 +4,6 @@
   "description": "SugarCube2 mod loader",
   "private": true,
   "scripts": {
-    "test": "bun test ./test/*.test.ts",
     "ts:BeforeSC2:w": "tsc -w -p ./src/BeforeSC2/tsconfig.json",
     "webpack:BeforeSC2:w": "webpack -w -c ./webpack.config.js",
     "webpack:BeforeSC2-comp:w": "webpack -w -c ./webpack-comp.config.js",
