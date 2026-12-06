@@ -64,7 +64,7 @@ Mod的加载总的来说涉及以下几个步骤：
 3. 调用[initModInjectEarlyLoadInDomScript()](https://github.com/Lyoko-Jeremie/sugarcube-2-ModLoader/blob/ac0bb6c59abd93a2a784f2a574f031861bcf269f/src/BeforeSC2/ModLoader.ts#L465)将所有`scriptFileList_inject_early`的js文件直接注入到Html中，Mod应该将对自身的初始化工作在此处完成，但需注意的是，此处只能执行同步操作（不会等待异步操作完成）。在这个过程中会涉及到检查Mod是否可以加载的工作，此工作由“某个Mod”注册的 `ModLoadControllerCallback.canLoadThisMod` 钩子来完成。例如安全模式就由处在第一个加载的名为ModLoaderGui的Mod采用这个钩子实现。
 4. 触发`AddonPluginHookPoint.afterInjectEarlyLoad`、`ModLoadControllerCallback.afterModLoad`、`AddonPluginHookPoint.afterModLoad` 钩子，告知所有Mod，当前Mod已经加载。如果某些Mod需要在非常非常早期执行操作，就可以此钩子处进行，此处的钩子调用会等待返回的异步操作完成，如果存在需要异步初始化的工作可以在此处进行。
 5. 调用 [initModEarlyLoadScript()](https://github.com/Lyoko-Jeremie/sugarcube-2-ModLoader/blob/ac0bb6c59abd93a2a784f2a574f031861bcf269f/src/BeforeSC2/ModLoader.ts#L517) 执行所有 `scriptFileList_earlyload` 中的*单行指令*。要特别注意的是，此处使用的是 [JsPreloader.JsRunner()](https://github.com/Lyoko-Jeremie/sugarcube-2-ModLoader/blob/ac0bb6c59abd93a2a784f2a574f031861bcf269f/src/BeforeSC2/JsPreloader.ts#L117)，这个执行器的真实实现是将原始的js文件中的代码包装到一个形如 `(async () => {return ${jsCode}\n})()` 的函数中，并等待函数返回的异步调用结束，这个代码由于会在整个文件的第一行开头添加一个`return`指令，按照JS的`return`的语义，此处只会执行js文件中第一行的代码，或者从第一行开始的闭包函数。
-6. 在调用 `initModEarlyLoadScript()` 的过程中，会不断调用 [tryInitWaitingLazyLoadMod()]() 来尝试检查当前是否有Mod追加了需要懒加载的Mod，并加载这些懒加载Mod。对于加密mod的实现就是使用了懒加载mod的特性，在此处解密并释放被加载mod。
+6. 在调用 `initModEarlyLoadScript()` 的过程中，会不断调用 [tryInitWaitingLazyLoadMod()](src/BeforeSC2/ModLoader.ts) 来尝试检查当前是否有Mod追加了需要懒加载的Mod，并加载这些懒加载Mod。对于加密mod的实现就是使用了懒加载mod的特性，在此处解密并释放被加载mod。
 7. 要特别注意的是，懒加载的Mod由于在此处才会读取到zip文件，故懒加载的mod的`scriptFileList_inject_early`和`scriptFileList_earlyload`会在[此处](https://github.com/Lyoko-Jeremie/sugarcube-2-ModLoader/blob/ac0bb6c59abd93a2a784f2a574f031861bcf269f/src/BeforeSC2/ModLoader.ts#L745)同时执行。且在此过程中会不断触发`canLoadThisMod`钩子。
 8. 在完成以上的Mod本体的JS脚本的加载和执行工作后，会触发`AddonPluginHookPoint.afterEarlyLoad`钩子
 9. 调用 [registerMod2Addon()](https://github.com/Lyoko-Jeremie/sugarcube-2-ModLoader/blob/ac0bb6c59abd93a2a784f2a574f031861bcf269f/src/BeforeSC2/ModLoader.ts#L384) 来将所有在`boot.json`中声明使用了`addonPlugin` 的Mod都注册到对应的Addon Mod去。（这些Addon Mod必须在此之前调用 `AddonPluginManager.registerAddonPlugin` 将自己注册为一个Addon Mod）。
@@ -81,6 +81,14 @@ Mod的加载总的来说涉及以下几个步骤：
 20. 触发`ModLoadControllerCallback.ModLoaderLoadEnd`回调，这是ModLoader加载过程中的最后一个回调钩子事件，Mod可以在此处完成SugarCube2启动前最后的收尾工作。如果某个操作没有选择地必须在其他Mod最后执行操作，也可选择在此处进行。
 21. Mod 加载全部完成，ModLoader启动完毕，开始启动SugarCube2的正常运行流程。接下来ModLoader的动作全部由SugarCube2触发。
 
+
+## 2.4 Thalia 的剧情更新
+
+`afterPatchModToGame` 仍按注册顺序运行，每个钩子返回后才调用下一个。Thalia 仅对随 HTML 内嵌且符合版本清单的内置模组合并相邻的剧情写入。钩子通过 `getSC2DataInfoAfterPatch()` 获得最新剧情数据，再通过 `replaceFollowSC2DataInfo()` 提交变更，同一批中的下一个钩子可以读取这些变更。
+
+当后续钩子需要立即读写 DOM、通过 `SC2DataManager.rootNode` 访问实际节点、显式调用 `flushAfterPatchCache()` 或阶段完成时，ModLoader 先把待写数据提交到 `tw-storydata`。旁加载、未列入清单和版本不匹配的模组沿用即时写入。写入时复用未改动的段落节点，保留剧本数据和钩子顺序。
+
+版本清单和调度在 [AddonPlugin.ts](src/BeforeSC2/AddonPlugin.ts)，数据快照和 DOM 提交在 [SC2DataManager.ts](src/BeforeSC2/SC2DataManager.ts)。
 
 # 3. ModLoader 定制版 SugarCube2 对原版 (DoL版) 的修改
 

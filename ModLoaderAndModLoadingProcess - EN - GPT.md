@@ -62,16 +62,16 @@ The detailed process is as follows:
 3. All JavaScript files listed in `scriptFileList_inject_early` are directly injected into the HTML by calling [initModInjectEarlyLoadInDomScript()](https://github.com/Lyoko-Jeremie/sugarcube-2-ModLoader/blob/ac0bb6c59abd93a2a784f2a574f031861bcf269f/src/BeforeSC2/ModLoader.ts#L465). Mods should complete their initialization here, but only synchronous operations are allowed.
 4. Hooks such as `AddonPluginHookPoint.afterInjectEarlyLoad`, `ModLoadControllerCallback.afterModLoad`, and `AddonPluginHookPoint.afterModLoad` are triggered to notify all mods that the current mod has been loaded. This is where mods requiring very early execution can operate, and the hook calls will wait for any asynchronous operations to complete.
 5. [initModEarlyLoadScript()](https://github.com/Lyoko-Jeremie/sugarcube-2-ModLoader/blob/ac0bb6c59abd93a2a784f2a574f031861bcf269f/src/BeforeSC2/ModLoader.ts#L517) is called to execute all single-line commands in `scriptFileList_earlyload`. This uses [JsPreloader.JsRunner()](https://github.com/Lyoko-Jeremie/sugarcube-2-ModLoader/blob/ac0bb6c59abd93a2a784f2a574f031861bcf269f/src/BeforeSC2/JsPreloader.ts#L117), which wraps the original JavaScript code in a function and waits for any asynchronous calls to finish. It is particularly important to note that the executor used here is [JsPreloader.JsRunner()](https://github.com/Lyoko-Jeremie/sugarcube-2-ModLoader/blob/ac0bb6c59abd93a2a784f2a574f031861bcf269f/src/BeforeSC2/JsPreloader.ts#L117). The real implementation of this executor involves wrapping the code from the original JS file into a function that looks like `(async () => {return ${jsCode}\n})()` and waits for the asynchronous call returned by the function to finish. This code, by adding a `return` instruction at the beginning of the entire file's first line, will, according to the semantics of JS's `return`, only execute the code on the first line of the JS file, or a closure function starting from the first line.
-6. During `initModEarlyLoadScript()`, [tryInitWaitingLazyLoadMod()]() is continuously called to check for mods that have added lazy-load mods and to load these mods. Encrypted mods use the lazy-load feature to decrypt and release the loaded mods at this stage.
+6. During `initModEarlyLoadScript()`, [tryInitWaitingLazyLoadMod()](src/BeforeSC2/ModLoader.ts) is continuously called to check for mods that have added lazy-load mods and to load these mods. Encrypted mods use the lazy-load feature to decrypt and release the loaded mods at this stage.
 7. Lazy-load mods, which are only read from the zip file at this point, have their `scriptFileList_inject_early` and `scriptFileList_earlyload` executed simultaneously [here](https://github.com/Lyoko-Jeremie/sugarcube-2-ModLoader/blob/ac0bb6c59abd93a2a784f2a574f031861bcf269f/src/BeforeSC2/ModLoader.ts#L745), with continuous triggering of the `canLoadThisMod` hook.
 8. After loading and executing the mod's JavaScript scripts, the `AddonPluginHookPoint.afterEarlyLoad` hook is triggered.
 9. [registerMod2Addon()](https://github.com/Lyoko-Jeremie/sugarcube-2-ModLoader/blob/ac0bb6c59abd93a2a784f2a574f031861bcf269f/src/BeforeSC2/ModLoader.ts#L384) is called to register all mods declared in `boot.json` with `addonPlugin` to their corresponding Addon Mods.
 10. At this point, Addon Mods receive the mod registration callback from `AddonPluginHookPointExMustImplement.registerMod`, allowing them to record or perform actions based on their design.
-11. The `AddonPluginHookPoint.afterRegisterMod2Addon` hook is triggered. allowing mods to modify the merged game script data. Mods like `TweeReplacer` and `ReplacePatch` perform their replacement calculations here.
+11. The `AddonPluginHookPoint.afterRegisterMod2Addon` hook is triggered after mods have registered with their addons.
 12. This completes the loading of the mod's JavaScript functionalities.
 13. The `AddonPluginHookPoint.beforePatchModToGame` hook is triggered.
 14. The `styleFileList`, `scriptFileList`, and `tweeFileList` data are merged into the `tw-storydata` node, rebuilding it.
-15. The `AddonPluginHookPoint.afterPatchModToGame` hook is triggered.
+15. The `AddonPluginHookPoint.afterPatchModToGame` hook is triggered. Addons such as `TweeReplacer` and `ReplacePatch` can now edit the merged story.
 16. The `ModLoader.loadMod()` process ends, returning control to SugarCube2's code.
 17. SugarCube2's code then calls [JsPreloader.startLoad()](https://github.com/Lyoko-Jeremie/sugarcube-2-ModLoader/blob/ac0bb6c59abd93a2a784f2a574f031861bcf269f/src/BeforeSC2/JsPreloader.ts#L51).
 18. Files in `scriptFileList_preload` are executed
@@ -79,6 +79,14 @@ The detailed process is as follows:
 20. The `ModLoadControllerCallback.ModLoaderLoadEnd` callback is triggered, marking the last hook event in the ModLoader loading process. Mods can complete their final tasks before SugarCube2 starts here.
 21. The mod loading is complete, ModLoader has started, and the normal operation of SugarCube2 begins. From this point, all actions of ModLoader are triggered by SugarCube2.
 
+
+### 2.4 Story updates in Thalia
+
+`afterPatchModToGame` awaits each addon in registration order. Thalia combines adjacent story writes for audited addons bundled in the HTML. The addon name and version must match the bundled list. Hooks read the latest story through `getSC2DataInfoAfterPatch()` and submit edits with `replaceFollowSC2DataInfo()`. The next hook in the same group can read those edits.
+
+ModLoader commits staged data to `tw-storydata` before a hook that needs immediate DOM updates, when callers access `SC2DataManager.rootNode` or call `flushAfterPatchCache()`, and at the end of the phase. Sideloaded and unaudited addons keep immediate writes. The commit reuses unchanged passage nodes.
+
+[AddonPlugin.ts](src/BeforeSC2/AddonPlugin.ts) defines the bundled list and hook dispatch. [SC2DataManager.ts](src/BeforeSC2/SC2DataManager.ts) manages the pending story and DOM commits.
 
 ### 3. ModLoader Customized Version of SugarCube2 Modifications to the Original Version (DoL Version)
 

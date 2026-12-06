@@ -12,8 +12,13 @@ is populated on first lookup. Mods using these APIs should require ModLoader `^2
 `boot.json`。旧档案保持兼容，首次查询时补充元数据缓存；使用这些接口的模组应依赖
 ModLoader `^2.102.0`。模组初始化与脚本执行顺序保持不变。
 
-`corepack yarn test` runs the Bun regression tests. Runtime builds default to production;
-set `NODE_ENV=development` for debugging. Tests require Bun on `PATH`.
+Thalia reuses unchanged passages and combines adjacent story updates from audited
+bundled addons. Hooks still run in registration order, and each hook can read the
+latest story data. See the [Thalia story update guide](ModLoaderAndModLoadingProcess%20-%20EN%20-%20GPT.md#24-story-updates-in-thalia).
+
+Thalia 复用未修改的段落节点，并合并相邻内置模组的剧情更新。钩子仍按注册顺序执行，各钩子都能读取上一次更新后的剧情数据。详见 [Thalia 剧情更新](ModLoaderAndModLoadingProcess%20-%20CN.md#24-thalia-的剧情更新)。
+
+Use `corepack yarn run ts:BeforeSC2` for the core TypeScript check and declarations. Runtime builds default to production. Set `NODE_ENV=development` to build for debugging.
 
 ---
 
@@ -526,12 +531,14 @@ MyMod.mod.zip
 
 ---
 
-编译脚本
+从 ModLoader 仓库根目录安装依赖并编译。
 
 ```shell
-yarn run webpack:BeforeSC2
-yarn run ts:ForSC2
-yarn run webpack:insertTools
+corepack yarn install --immutable
+corepack yarn run ts:BeforeSC2
+corepack yarn run webpack:BeforeSC2
+corepack yarn run ts:ForSC2
+corepack yarn run webpack:insertTools
 ```
 
 如何插入Mod加载器以及将预装Mod内嵌到html文件：
@@ -549,7 +556,7 @@ yarn run webpack:insertTools
 切换到 modList.json 所在文件夹
 
 ```shell
-cd ./src/insertTools/modList.json
+cd ./src/insertTools
 ```
 
 ```shell
