@@ -1,4 +1,4 @@
-import {PassageDataItem, SC2DataInfo, SC2DataInfoCache} from './SC2DataInfoCache';
+import {PassageDataItem, SC2DataInfo, SC2DataInfoCache, ScriptTextFileItem, StoryFiles, writeStoryFiles} from './SC2DataInfoCache';
 import {ModDataLoadType, ModInfo, ModLoader} from "./ModLoader";
 import {cloneDeep, isSafeInteger} from "lodash";
 import {
@@ -20,10 +20,13 @@ import {HtmlTagSrcHook} from "./HtmlTagSrcHook";
 import {LanguageManager} from "./LanguageManager";
 import {WikifyTracer} from "./WikifyTracer";
 
-interface StoryUpdate {
+interface StoryUpdate extends StoryFiles {
+    passages: PassageDataItem[];
+}
+
+interface StoryFileNodes {
     script: HTMLScriptElement;
     style: HTMLStyleElement;
-    passages: PassageDataItem[];
 }
 
 export class SC2DataManager {
@@ -77,6 +80,7 @@ export class SC2DataManager {
     }
 
     checkSC2Data() {
+        this.commitStoryUpdates();
         const rNodes = this.thisWin.document.getElementsByTagName('tw-storydata');
         if (!rNodes) {
             console.error('checkSC2Data() (!rNodes)');
@@ -148,6 +152,7 @@ export class SC2DataManager {
     }
 
     cleanAllCacheAfterModLoadEnd() {
+        this.commitStoryUpdates();
         this.originSC2DataInfoCache?.clean();
         this.originSC2DataInfoCache?.destroy();
         this.originSC2DataInfoCache = undefined;
@@ -315,7 +320,7 @@ export class SC2DataManager {
         if (!defer) this.commitStoryUpdates();
     }
 
-    private commitStoryUpdates() {
+    commitStoryUpdates() {
         const pending = this.pendingStory;
         if (!pending) return;
         this.pendingStory = undefined;
@@ -353,25 +358,39 @@ export class SC2DataManager {
     replaceStory(next: SC2DataInfo, previous: SC2DataInfoCache) {
         this.initSC2DataInfoCache();
         const rawRoot = this.thisWin.document.getElementsByTagName('tw-storydata')[0];
-        const script = this.makeScriptNode(next);
-        const style = this.makeStyleNode(next);
+        // Custom writers still receive the caller's data and are read back from the DOM.
+        const originalWriters = this.makeScriptNode === SC2DataManager.prototype.makeScriptNode
+            && this.makeStyleNode === SC2DataManager.prototype.makeStyleNode;
+        const nodes = originalWriters ? undefined : {script: this.makeScriptNode(next), style: this.makeStyleNode(next)};
+        const scripts = originalWriters ? this.sortScriptFiles(next) : next.scriptFileItems.items;
+        const styles = next.styleFileItems.items;
         const passages = next.passageDataItems.items;
-        if (this.deferStoryWrites && previous === (this.pendingStory?.cache ?? this.cSC2DataInfoAfterPatchCache)
+        if (originalWriters && this.deferStoryWrites
+            && previous === (this.pendingStory?.cache ?? this.cSC2DataInfoAfterPatchCache)
+            && !this.thisWin.customElements?.get('tw-storydata')
             && rawRoot.hasAttribute('hidden') && !this.thisWin.customElements?.get('tw-passagedata')) {
-            // Preserve the serialised values independently of the caller's mutable records.
-            const savedPassages = passages.map(item => ({...item, tags: item.tags?.slice()}));
-            const cache = new SC2DataInfoCache(this.modLoadController.getLog(), 'orgin', [script], [style], [], savedPassages);
+            // Keep the eventual write independent of edits to either caller's data view.
+            const update = {
+                scripts: scripts.map(({id, name, content}) => ({id, name, content})),
+                styles: styles.map(({id, name, content}) => ({id, name, content})),
+                passages: passages.map(item => ({...item, tags: item.tags?.slice()})),
+            };
+            const cache = new SC2DataInfoCache(this.modLoadController.getLog(), 'orgin', [], [], [], update.passages, update);
             this.pendingStory?.cache.destroy();
-            this.pendingStory = {update: {script, style, passages: savedPassages}, cache};
+            this.pendingStory = {update, cache};
+            cache.deferNodeReads(() => this.commitStoryUpdates());
             return;
         }
         const pendingCache = this.pendingStory?.cache;
         this.commitStoryUpdates();
-        this.writeStory({script, style, passages}, previous === pendingCache ? this.cSC2DataInfoAfterPatchCache! : previous);
+        this.writeStory({scripts, styles, passages}, previous === pendingCache ? this.cSC2DataInfoAfterPatchCache! : previous, undefined, nodes);
     }
 
-    private writeStory({script, style, passages}: StoryUpdate, previous: SC2DataInfoCache, staged?: SC2DataInfoCache) {
+    private writeStory(update: StoryUpdate, previous: SC2DataInfoCache, staged?: SC2DataInfoCache, rendered?: StoryFileNodes) {
         const root = this.rootNode;
+        const {scripts, styles, passages} = update;
+        const script = rendered?.script ?? this.makeStoryFileNode('script', scripts);
+        const style = rendered?.style ?? this.makeStoryFileNode('style', styles);
         const oldNodes = previous.passageDataNodes;
         const customPassage = this.thisWin.customElements?.get('tw-passagedata');
         const inplace = !customPassage && this.canPatchPassages(previous, passages);
@@ -399,16 +418,22 @@ export class SC2DataManager {
         // External DOM edits and custom elements can change the data that was written.
         if (
             customPassage ||
+            this.thisWin.customElements?.get('tw-storydata') ||
             this.scriptNode.length !== 1 ||
             this.styleNode.length !== 1 ||
             root.getElementsByTagName('tw-passagedata').length !== nodes.length
         ) {
-            staged?.destroy();
             this.flushAfterPatchCache();
+            if (staged && this.cSC2DataInfoAfterPatchCache) {
+                const {scriptNode, styleNode, passageDataNodes} = this.cSC2DataInfoAfterPatchCache;
+                staged.attachNodes(scriptNode, styleNode, passageDataNodes);
+                staged.destroy();
+            }
             return;
         }
-        const cache = staged ?? new SC2DataInfoCache(this.modLoadController.getLog(), 'orgin', [script], [style], nodes, passages);
-        cache.passageDataNodes = nodes;
+        const cache = staged ?? new SC2DataInfoCache(this.modLoadController.getLog(), 'orgin', [script], [style], nodes,
+            passages, !rendered && root.hasAttribute('hidden') ? update : undefined);
+        if (staged) staged.attachNodes([script], [style], nodes);
         this.cSC2DataInfoAfterPatchCache?.destroy();
         this.cSC2DataInfoAfterPatchCache = cache;
     }
@@ -612,20 +637,25 @@ export class SC2DataManager {
     }
 
     makeStyleNode(sc: SC2DataInfo) {
-        const newStyleNodeContent = sc.styleFileItems.items.reduce((acc, T) => {
-            return acc + `/* twine-user-stylesheet #${T.id}: "${T.name}" */${T.content}\n`;
-        }, '');
-        // console.log('makeStyleNode', newStyleNodeContent);
-        const newStyleNode = this.thisWin.document.createElement('style');
-        newStyleNode.setAttribute('type', 'text/twine-css');
-        newStyleNode.setAttribute('role', 'stylesheet');
-        newStyleNode.setAttribute('id', 'twine-user-stylesheet');
-        newStyleNode.textContent = newStyleNodeContent;
-        return newStyleNode;
+        return this.makeStoryFileNode('style', sc.styleFileItems.items);
     }
 
     makeScriptNode(sc: SC2DataInfo) {
-        sc.scriptFileItems.items = sc.scriptFileItems.items.sort((a, b) => {
+        return this.makeStoryFileNode('script', this.sortScriptFiles(sc));
+    }
+
+    private makeStoryFileNode<K extends 'script' | 'style'>(tag: K, files: readonly ScriptTextFileItem[]): HTMLElementTagNameMap[K] {
+        const type = tag === 'script' ? 'script' : 'stylesheet';
+        const node = this.thisWin.document.createElement(tag);
+        node.setAttribute('type', tag === 'script' ? 'text/twine-javascript' : 'text/twine-css');
+        node.setAttribute('role', type);
+        node.setAttribute('id', `twine-user-${type}`);
+        node.textContent = writeStoryFiles(type, files);
+        return node;
+    }
+
+    private sortScriptFiles(sc: SC2DataInfo) {
+        return sc.scriptFileItems.items.sort((a, b) => {
             if (isSafeInteger(a.id) && isSafeInteger(b.id)) {
                 if (a.id === 0 || b.id === 0) {
                     // o always in last
@@ -657,16 +687,6 @@ export class SC2DataManager {
             }
             return 0;
         });
-        const newScriptNodeContent = sc.scriptFileItems.items.reduce((acc, T) => {
-            return acc + `/* twine-user-script #${T.id}: "${T.name}" */${T.content}\n`;
-        }, '');
-        // console.log('makeScriptNode', newScriptNodeContent);
-        const newScriptNode = this.thisWin.document.createElement('script');
-        newScriptNode.setAttribute('type', 'text/twine-javascript');
-        newScriptNode.setAttribute('role', 'script');
-        newScriptNode.setAttribute('id', 'twine-user-script');
-        newScriptNode.textContent = newScriptNodeContent;
-        return newScriptNode;
     }
 
     rePlacePassage(toRemovePassageDataNodeList: Element[], toAddPassageDataNodeList: Element[],) {

@@ -137,6 +137,7 @@ export class ModUtils {
      * @param replaceForce 强制覆盖而不提示警告
      */
     updatePassageDataMany(pd: PassageDataItem[], replaceForce: boolean = false) {
+        this.pSC2DataManager.commitStoryUpdates();
         const tt = this.pSC2DataManager.getSC2DataInfoAfterPatch();
         const ti = new SC2DataInfo(this.getLogger(), 'temp');
         ti.passageDataItems.items = pd;
