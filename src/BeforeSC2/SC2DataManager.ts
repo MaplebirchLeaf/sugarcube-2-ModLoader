@@ -316,8 +316,6 @@ export class SC2DataManager {
                 Array.from(this.styleNode),
                 Array.from(this.passageDataNodeList) as HTMLElement[],
             );
-            // console.log('getSC2DataInfoAfterPatch() init', this.cSC2DataInfoAfterPatchCache);
-            console.log('getSC2DataInfoAfterPatch() init cloneSC2DataInfo', this.cSC2DataInfoAfterPatchCache.cloneSC2DataInfo());
         }
         // console.log('getSC2DataInfoAfterPatch() get', this.cSC2DataInfoAfterPatchCache);
         return this.cSC2DataInfoAfterPatchCache;
@@ -327,6 +325,77 @@ export class SC2DataManager {
         this.cSC2DataInfoAfterPatchCache?.destroy();
         this.cSC2DataInfoAfterPatchCache = undefined;
         this.getSC2DataInfoAfterPatch();
+    }
+
+    replaceStory(next: SC2DataInfo, previous: SC2DataInfoCache) {
+        this.initSC2DataInfoCache();
+        const root = this.rootNode;
+        const script = this.makeScriptNode(next);
+        const style = this.makeStyleNode(next);
+        const passages = next.passageDataItems.items;
+        const oldNodes = previous.passageDataNodes;
+        const customPassage = this.thisWin.customElements?.get('tw-passagedata');
+        const inplace = !customPassage && this.canPatchPassages(previous, passages);
+        const nodes = passages.map((passage, index) => {
+            const node = oldNodes[index];
+            return inplace && node && this.matchesPassage(node, passage) ? node : this.makePassageNode(passage);
+        });
+        const append = this.thisWin.document.createDocumentFragment();
+        if (inplace) {
+            root.replaceChild(script, previous.scriptNode[0]);
+            root.replaceChild(style, previous.styleNode[0]);
+            nodes.forEach((node, index) => {
+                const old = oldNodes[index];
+                if (!old) append.appendChild(node);
+                else if (old !== node) root.replaceChild(node, old);
+            });
+        } else {
+            for (const node of [...previous.styleNode, ...previous.scriptNode, ...oldNodes]) root.removeChild(node);
+            append.appendChild(script);
+            append.appendChild(style);
+            for (const node of nodes) append.appendChild(node);
+        }
+        if (append.hasChildNodes()) root.appendChild(append);
+
+        // External DOM edits and custom elements can change the data that was written.
+        if (
+            customPassage ||
+            this.scriptNode.length !== 1 ||
+            this.styleNode.length !== 1 ||
+            root.getElementsByTagName('tw-passagedata').length !== nodes.length
+        ) {
+            this.flushAfterPatchCache();
+            return;
+        }
+        const cache = new SC2DataInfoCache(this.modLoadController.getLog(), 'orgin', [script], [style], nodes, passages);
+        this.cSC2DataInfoAfterPatchCache?.destroy();
+        this.cSC2DataInfoAfterPatchCache = cache;
+    }
+
+    private canPatchPassages(previous: SC2DataInfoCache, passages: PassageDataItem[]): boolean {
+        const {scriptNode: scripts, styleNode: styles, passageDataNodes: nodes} = previous;
+        return scripts.length === 1 && styles.length === 1 && nodes.length > 0 && nodes.length <= passages.length
+            && scripts[0].parentNode === this.rootNode && scripts[0].nextElementSibling === styles[0]
+            && styles[0].nextElementSibling === nodes[0]
+            && nodes[nodes.length - 1] === this.rootNode.lastElementChild
+            && nodes.every((node, index) =>
+                node.getAttribute('name') === passages[index].name
+                && node.nextElementSibling === (nodes[index + 1] ?? null)
+            );
+    }
+
+    private matchesPassage(node: HTMLElement, passage: PassageDataItem): boolean {
+        const id = passage.id > 0 ? String(passage.id) : null;
+        const position = passage.position || null;
+        const size = passage.size || null;
+        return node.attributes.length === 2 + Number(id !== null) + Number(position !== null) + Number(size !== null)
+            && node.getAttribute('pid') === id
+            && node.getAttribute('position') === position
+            && node.getAttribute('size') === size
+            && node.getAttribute('tags') === (passage.tags?.join(' ') ?? '')
+            && node.childNodes.length <= 1
+            && (node.firstChild === null || node.firstChild.nodeType === 3)
+            && node.textContent === (passage.content ?? '');
     }
 
     async applyReplacePatcher(modSC2DataInfoCache: SC2DataInfo) {
@@ -356,8 +425,6 @@ export class SC2DataManager {
         await this.getModLoadController().PatchModToGame_start();
 
         const modOrder = this.getModLoader().getModCacheArray();
-        this.cSC2DataInfoAfterPatchCache?.destroy();
-        this.cSC2DataInfoAfterPatchCache = undefined;
         this.flushAfterPatchCache();
         const originSC2DataInfoCache = this.getSC2DataInfoAfterPatch();
 

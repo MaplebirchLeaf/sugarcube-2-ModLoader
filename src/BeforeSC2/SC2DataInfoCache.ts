@@ -224,6 +224,7 @@ export class SC2DataInfoCache extends SC2DataInfo {
         public scriptNode: HTMLScriptElement[],
         public styleNode: HTMLStyleElement[],
         public passageDataNodes: HTMLElement[],
+        passages?: readonly PassageDataItem[],
     ) {
         super(log, dataSource);
 
@@ -263,7 +264,17 @@ export class SC2DataInfoCache extends SC2DataInfo {
         // console.log('this.scriptFileItems.items', this.scriptFileItems.items.length);
         this.scriptFileItems.fillMap();
 
-        for (const passageDataNode of passageDataNodes) {
+        if (passages) {
+            // makePassageNode writes text directly; keep the same defaults as a DOM read.
+            this.passageDataItems.items = passages.map(item => ({
+                id: item.id > 0 ? parseInt(String(item.id)) : 0,
+                name: item.name,
+                tags: (item.tags?.join(' ') ?? '').split(' '),
+                content: item.content ?? '',
+                position: item.position || '',
+                size: item.size || '',
+            }));
+        } else for (const passageDataNode of passageDataNodes) {
             // <tw-passagedata pid="1" name="Upgrade Waiting Room" tags="widget" position="100,100" size="100,100">xxxxx</tw-passagedata>
             this.passageDataItems.items.push({
                 id: parseInt(passageDataNode.getAttribute('pid') || '0'),
