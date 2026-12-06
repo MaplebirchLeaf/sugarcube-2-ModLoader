@@ -10,6 +10,16 @@ import {Passage} from "./SugarCube2";
 
 type AddonPluginHookType = () => Promise<any>;
 
+// These bundled implementations use only the story data API in afterPatchModToGame.
+// Other versions, sideloaded replacements and unlisted hooks retain immediate DOM writes.
+const bundledStoryPatches: Record<string, readonly [string, string]> = {
+    TweeReplacerLinker: ['TweeReplacerLinkerAddon', '1.0.0'],
+    TweeReplacer: ['TweeReplacerAddon', '1.7.0'],
+    I18nTweeReplacer: ['I18nTweeReplacerAddon', '1.1.0'],
+    ReplacePatcher: ['ReplacePatcherAddon', '1.3.0'],
+    Diff3WayMerge: ['Diff3WayMergeAddon', '1.1.1'],
+};
+
 export interface AddonPluginHookPoint {
     // 当前 mod 加载后 (这个hook无法拦截到，因为最早可能的hook注入点在InjectEarlyLoad)
     afterInit?: AddonPluginHookType,
@@ -233,19 +243,30 @@ export class AddonPluginManager implements Sc2EventTracerCallback {
      */
     async triggerHook(hook: AddonPluginHookPoint_K) {
         const log = this.gSC2DataManager.getModLoadController().getLog();
-        for (const addonPlugin of this.addonPluginTable) {
-            if (addonPlugin.hookPoint[hook]) {
-                console.log(`ModLoader ====== AddonPluginManager.triggerHook() trigger hook [${addonPlugin.modName}] [${addonPlugin.addonName}] [${hook}] start`);
-                log.log(`AddonPluginManager.triggerHook() trigger hook [${addonPlugin.modName}] [${addonPlugin.addonName}] [${hook}] start`);
-                try {
-                    await addonPlugin.hookPoint[hook]!();
-                } catch (e: any | Error) {
-                    console.error(`ModLoader ====== AddonPluginManager.triggerHook() error [${addonPlugin.modName}] [${addonPlugin.addonName}] [${hook}] `, e);
-                    log.error(`AddonPluginManager.triggerHook() error [${addonPlugin.modName}] [${addonPlugin.addonName}] [${hook}] [${e?.message ? e.message : e}]`);
+        try {
+            for (const addonPlugin of this.addonPluginTable) {
+                if (addonPlugin.hookPoint[hook]) {
+                    if (hook === 'afterPatchModToGame') {
+                        const contract = bundledStoryPatches[addonPlugin.modName];
+                        const mod = this.gSC2DataManager.getModLoader().getModCacheByNameOne(addonPlugin.modName);
+                        this.gSC2DataManager.setDeferStoryWrites(
+                            mod?.from === 'Local' && addonPlugin.addonName === contract?.[0] && mod.mod?.bootJson.version === contract?.[1],
+                        );
+                    }
+                    console.log(`ModLoader ====== AddonPluginManager.triggerHook() trigger hook [${addonPlugin.modName}] [${addonPlugin.addonName}] [${hook}] start`);
+                    log.log(`AddonPluginManager.triggerHook() trigger hook [${addonPlugin.modName}] [${addonPlugin.addonName}] [${hook}] start`);
+                    try {
+                        await addonPlugin.hookPoint[hook]!();
+                    } catch (e: any | Error) {
+                        console.error(`ModLoader ====== AddonPluginManager.triggerHook() error [${addonPlugin.modName}] [${addonPlugin.addonName}] [${hook}] `, e);
+                        log.error(`AddonPluginManager.triggerHook() error [${addonPlugin.modName}] [${addonPlugin.addonName}] [${hook}] [${e?.message ? e.message : e}]`);
+                    }
+                    console.log(`ModLoader ====== AddonPluginManager.triggerHook() trigger hook [${addonPlugin.modName}] [${addonPlugin.addonName}] [${hook}] end`);
+                    log.log(`AddonPluginManager.triggerHook() trigger hook [${addonPlugin.modName}] [${addonPlugin.addonName}] [${hook}] end`);
                 }
-                console.log(`ModLoader ====== AddonPluginManager.triggerHook() trigger hook [${addonPlugin.modName}] [${addonPlugin.addonName}] [${hook}] end`);
-                log.log(`AddonPluginManager.triggerHook() trigger hook [${addonPlugin.modName}] [${addonPlugin.addonName}] [${hook}] end`);
             }
+        } finally {
+            if (hook === 'afterPatchModToGame') this.gSC2DataManager.setDeferStoryWrites(false);
         }
     }
 

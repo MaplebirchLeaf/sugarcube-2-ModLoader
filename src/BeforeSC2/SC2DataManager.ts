@@ -20,6 +20,12 @@ import {HtmlTagSrcHook} from "./HtmlTagSrcHook";
 import {LanguageManager} from "./LanguageManager";
 import {WikifyTracer} from "./WikifyTracer";
 
+interface StoryUpdate {
+    script: HTMLScriptElement;
+    style: HTMLStyleElement;
+    passages: PassageDataItem[];
+}
+
 export class SC2DataManager {
 
     constructor(
@@ -54,6 +60,7 @@ export class SC2DataManager {
     }
 
     get rootNode() {
+        this.commitStoryUpdates();
         return this.thisWin.document.getElementsByTagName('tw-storydata')[0];
     }
 
@@ -300,6 +307,20 @@ export class SC2DataManager {
     }
 
     private cSC2DataInfoAfterPatchCache?: SC2DataInfoCache;
+    private deferStoryWrites = false;
+    private pendingStory?: { update: StoryUpdate; cache: SC2DataInfoCache };
+
+    setDeferStoryWrites(defer: boolean) {
+        this.deferStoryWrites = defer;
+        if (!defer) this.commitStoryUpdates();
+    }
+
+    private commitStoryUpdates() {
+        const pending = this.pendingStory;
+        if (!pending) return;
+        this.pendingStory = undefined;
+        this.writeStory(pending.update, this.cSC2DataInfoAfterPatchCache!, pending.cache);
+    }
 
     /**
      * 获取最新的SC2Data，此处获得的是之前的mod修改后的最新的SC2Data数据，
@@ -308,6 +329,7 @@ export class SC2DataManager {
     getSC2DataInfoAfterPatch() {
         // keep originSC2DataInfoCache valid
         this.initSC2DataInfoCache();
+        if (this.pendingStory) return this.pendingStory.cache;
         if (!this.cSC2DataInfoAfterPatchCache) {
             this.cSC2DataInfoAfterPatchCache = new SC2DataInfoCache(
                 this.getModLoadController().getLog(),
@@ -322,6 +344,7 @@ export class SC2DataManager {
     }
 
     flushAfterPatchCache() {
+        this.commitStoryUpdates();
         this.cSC2DataInfoAfterPatchCache?.destroy();
         this.cSC2DataInfoAfterPatchCache = undefined;
         this.getSC2DataInfoAfterPatch();
@@ -329,10 +352,26 @@ export class SC2DataManager {
 
     replaceStory(next: SC2DataInfo, previous: SC2DataInfoCache) {
         this.initSC2DataInfoCache();
-        const root = this.rootNode;
+        const rawRoot = this.thisWin.document.getElementsByTagName('tw-storydata')[0];
         const script = this.makeScriptNode(next);
         const style = this.makeStyleNode(next);
         const passages = next.passageDataItems.items;
+        if (this.deferStoryWrites && previous === (this.pendingStory?.cache ?? this.cSC2DataInfoAfterPatchCache)
+            && rawRoot.hasAttribute('hidden') && !this.thisWin.customElements?.get('tw-passagedata')) {
+            // Preserve the serialised values independently of the caller's mutable records.
+            const savedPassages = passages.map(item => ({...item, tags: item.tags?.slice()}));
+            const cache = new SC2DataInfoCache(this.modLoadController.getLog(), 'orgin', [script], [style], [], savedPassages);
+            this.pendingStory?.cache.destroy();
+            this.pendingStory = {update: {script, style, passages: savedPassages}, cache};
+            return;
+        }
+        const pendingCache = this.pendingStory?.cache;
+        this.commitStoryUpdates();
+        this.writeStory({script, style, passages}, previous === pendingCache ? this.cSC2DataInfoAfterPatchCache! : previous);
+    }
+
+    private writeStory({script, style, passages}: StoryUpdate, previous: SC2DataInfoCache, staged?: SC2DataInfoCache) {
+        const root = this.rootNode;
         const oldNodes = previous.passageDataNodes;
         const customPassage = this.thisWin.customElements?.get('tw-passagedata');
         const inplace = !customPassage && this.canPatchPassages(previous, passages);
@@ -364,10 +403,12 @@ export class SC2DataManager {
             this.styleNode.length !== 1 ||
             root.getElementsByTagName('tw-passagedata').length !== nodes.length
         ) {
+            staged?.destroy();
             this.flushAfterPatchCache();
             return;
         }
-        const cache = new SC2DataInfoCache(this.modLoadController.getLog(), 'orgin', [script], [style], nodes, passages);
+        const cache = staged ?? new SC2DataInfoCache(this.modLoadController.getLog(), 'orgin', [script], [style], nodes, passages);
+        cache.passageDataNodes = nodes;
         this.cSC2DataInfoAfterPatchCache?.destroy();
         this.cSC2DataInfoAfterPatchCache = cache;
     }
