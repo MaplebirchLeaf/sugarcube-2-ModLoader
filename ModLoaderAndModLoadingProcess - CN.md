@@ -84,11 +84,9 @@ Mod的加载总的来说涉及以下几个步骤：
 
 ## 2.4 Thalia 的剧情更新
 
-`afterPatchModToGame` 仍按注册顺序运行，每个钩子返回后才调用下一个。Thalia 仅对随 HTML 内嵌且符合版本清单的内置模组合并相邻的剧情写入。钩子通过 `getSC2DataInfoAfterPatch()` 获得最新剧情数据，再通过 `replaceFollowSC2DataInfo()` 提交变更，同一批中的下一个钩子可以读取这些变更。
+`afterPatchModToGame` 依次等待各钩子。版本匹配的内置模组可共享一批写入，后续钩子用 `getSC2DataInfoAfterPatch()` 读到最新数据。遇到其他钩子、读取 `rootNode`、显式刷新或阶段结束，先提交到 DOM。
 
-当后续钩子需要立即读写 DOM、通过 `SC2DataManager.rootNode` 访问实际节点、显式调用 `flushAfterPatchCache()` 或阶段完成时，ModLoader 先把待写数据提交到 `tw-storydata`。旁加载、未列入清单和版本不匹配的模组沿用即时写入。写入时复用未改动的段落节点，保留剧本数据和钩子顺序。
-
-版本清单和调度在 [AddonPlugin.ts](src/BeforeSC2/AddonPlugin.ts)，数据快照和 DOM 提交在 [SC2DataManager.ts](src/BeforeSC2/SC2DataManager.ts)。
+[钩子清单](src/BeforeSC2/AddonPlugin.ts) · [段落写入](src/BeforeSC2/SC2DataManager.ts)
 
 # 3. ModLoader 定制版 SugarCube2 对原版 (DoL版) 的修改
 

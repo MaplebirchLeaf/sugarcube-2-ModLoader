@@ -3,22 +3,9 @@
 
 ## Thalia 2.102.0
 
-This version adds `ModLoadController.getStoredModInfoIndexDB(name)` to read the stored
-`boot.json`, including disabled mods, and an optional validated `bootJson` argument to
-`addModIndexDB(name, data, bootJson)`. Existing archives remain compatible; their metadata
-is populated on first lookup. Mods using these APIs should require ModLoader `^2.102.0`.
+`getStoredModInfoIndexDB(name)` 读取已安装模组的 `boot.json`，包括已停用的模组。`addModIndexDB` 可接收已校验的 `bootJson`。 [钩子与段落更新](ModLoaderAndModLoadingProcess%20-%20CN.md#24-thalia-的剧情更新)
 
-此版本新增已安装模组的元数据查询（包含已禁用模组），并允许写入时传入已校验的
-`boot.json`。旧档案保持兼容，首次查询时补充元数据缓存；使用这些接口的模组应依赖
-ModLoader `^2.102.0`。模组初始化与脚本执行顺序保持不变。
-
-Thalia reuses unchanged passages and combines adjacent story updates from audited
-bundled addons. Hooks still run in registration order, and each hook can read the
-latest story data. See the [Thalia story update guide](ModLoaderAndModLoadingProcess%20-%20EN%20-%20GPT.md#24-story-updates-in-thalia).
-
-Thalia 复用未修改的段落节点，并合并相邻内置模组的剧情更新。钩子仍按注册顺序执行，各钩子都能读取上一次更新后的剧情数据。详见 [Thalia 剧情更新](ModLoaderAndModLoadingProcess%20-%20CN.md#24-thalia-的剧情更新)。
-
-Use `corepack yarn run ts:BeforeSC2` for the core TypeScript check and declarations. Runtime builds default to production. Set `NODE_ENV=development` to build for debugging.
+Mods using those metadata APIs should require ModLoader `^2.102.0`. Run `corepack yarn run ts:BeforeSC2` to check the core TypeScript. [Hook order and story updates](ModLoaderAndModLoadingProcess%20-%20EN%20-%20GPT.md#24-story-updates-in-thalia)
 
 ---
 
