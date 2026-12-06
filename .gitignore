@@ -32,7 +32,6 @@ mod/**/*.modpack
 mod/**/*.modpack.crypt
 
 !mod/.gitkeep
-!mod/i18n
 !mod/ImageLoaderHook
 !mod/ModLoaderGui
 !mod/CheckDoLCompressorDictionaries

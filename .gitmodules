@@ -1,6 +1,3 @@
-[submodule "mod/i18n"]
-	path = mod/i18n
-	url = https://github.com/Lyoko-Jeremie/Degrees-of-Lewdity_Mod_i18nMod.git
 [submodule "mod/ModLoaderGui"]
 	path = mod/ModLoaderGui
 	url = https://github.com/MaplebirchLeaf/sugarcube-2-ModLoaderGui.git
